@@ -1,154 +1,124 @@
-// input.js — mouse and keyboard: where the pointer is, what it hovers,
-// and turning a click into a walk order or a hotspot action.
-// One job: input. puzzles.js decides what the click means.
-
-import { W, H, STRIP_Y } from './config.js';
-import { hotspotsFor, walkBounds } from './scenes.js';
-import { actOn } from './puzzles.js';
-import { bramLines } from './dialogue.js';
-import { ensureAudio, toggleMute, sfx } from './audio.js';
-import { burstSparks } from './particles.js';
-
-export function freshUi() {
-  return {
-    mouse: { x: 0, y: 0, inside: false },
-    hover: null,
-    hoverSlot: -1,
-    slots: [],
-    note: null,
-    noteUntil: 0,
-  };
-}
+// Mouse, touch and keyboard: the whole control scheme. Click to walk;
+// Wren walks to the hotspot first and only then acts, so a click never
+// fires from across the scene. Clicking an inventory slot selects the item;
+// clicking the same slot again puts it away. M mutes, R restarts a won game.
+import { W, H, WALK_SPEED, ARRIVE_EPS, STRIP } from './config.js';
+import { hotspotAt } from './scenes.js';
+import { runAction } from './puzzles.js';
+import { advanceDialogue } from './dialogue.js';
+import { slotAt } from './inventory.js';
+import { blip, toggleMute } from './audio.js';
 
 function toGameCoords(canvas, clientX, clientY) {
-  const r = canvas.getBoundingClientRect();
+  const rect = canvas.getBoundingClientRect();
   return {
-    x: (clientX - r.left) * (W / r.width),
-    y: (clientY - r.top) * (H / r.height),
+    x: ((clientX - rect.left) / rect.width) * W,
+    y: ((clientY - rect.top) / rect.height) * H,
   };
 }
 
-function pickHotspot(state, x, y) {
-  let best = null;
-  let bestD = Infinity;
-  for (const h of hotspotsFor(state.scene)) {
-    const d = Math.hypot(x - h.x, y - h.y);
-    if (d < h.r + 14 && d < bestD) { best = h; bestD = d; }
-  }
-  return best;
-}
-
-export function bindInput(canvas, state, ui, api) {
+export function attachInput(canvas, state, hooks) {
   canvas.addEventListener('pointermove', (e) => {
     const p = toGameCoords(canvas, e.clientX, e.clientY);
-    ui.mouse.x = p.x; ui.mouse.y = p.y; ui.mouse.inside = true;
-    ui.hover = null;
-    ui.hoverSlot = -1;
-    if (p.y < STRIP_Y && !state.dialogue) ui.hover = pickHotspot(state, p.x, p.y);
-    if (p.y >= STRIP_Y) {
-      ui.slots.forEach((s, i) => {
-        if (p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h) ui.hoverSlot = i;
-      });
+    state.mouse.x = p.x;
+    state.mouse.y = p.y;
+    if (state.phase === 'play' && !state.dialogue) {
+      state.hover = hotspotAt(state, p.x, p.y);
+      canvas.style.cursor = state.hover ? 'pointer' : 'default';
+    } else {
+      state.hover = null;
+      canvas.style.cursor = 'default';
     }
-  });
-  canvas.addEventListener('pointerleave', () => { ui.mouse.inside = false; ui.hover = null; });
-
-  canvas.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    if (state.phase !== 'play') return;
-    const p = toGameCoords(canvas, e.clientX, e.clientY);
-    const h = pickHotspot(state, p.x, p.y);
-    if (h) showNote(ui, h.look);
   });
 
   canvas.addEventListener('pointerdown', (e) => {
-    ensureAudio();
-    if (e.button !== 0) return;
     const p = toGameCoords(canvas, e.clientX, e.clientY);
-    api.click(p.x, p.y);
+    handleClick(state, p.x, p.y, hooks);
   });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') {
-      ensureAudio();
-      const m = toggleMute();
-      showNote(ui, m ? 'The sea goes quiet.' : 'The sea comes back.');
+      toggleMute();
+    } else if ((e.key === 'r' || e.key === 'R') && state.phase === 'win') {
+      hooks.restartGame();
+    } else if (e.key === 'Escape' && state.dialogue) {
+      advanceDialogue(state);
     }
-    if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault();
-      api.advance();
-    }
-    if ((e.key === 'r' || e.key === 'R') && state.phase === 'win') api.restart();
-    if (e.key === 'Escape' && state.selected) { state.selected = null; }
-    if (e.key === 'h' || e.key === 'H') api.help();
   });
 }
 
-export function showNote(ui, text, now = performance.now() / 1000) {
-  ui.note = text;
-  ui.noteUntil = now + 4.5;
-}
+function handleClick(state, x, y, hooks) {
+  // The title screen: any click begins the night.
+  if (state.phase === 'title') {
+    hooks.startGame();
+    return;
+  }
+  // The win screen: any click starts another night.
+  if (state.phase === 'win') {
+    hooks.restartGame();
+    return;
+  }
+  if (state.phase !== 'play') return;
 
-// The click itself: title -> play, dialogue -> advance, strip -> select item,
-// hotspot -> walk there then act, ground -> walk.
-export function handleClick(state, ui, x, y, now) {
-  if (state.phase === 'title') { state.phase = 'play'; sfx.blip(); return; }
-  if (state.phase === 'win') return;
-  if (state.dialogue) { advanceDialogue(state, ui); return; }
+  // A dialogue line is showing: advance it, whatever was clicked.
+  if (state.dialogue) {
+    blip(880, 0.05, 0.07);
+    advanceDialogue(state);
+    return;
+  }
 
-  // Inventory strip: select / deselect an item.
-  if (y >= STRIP_Y) {
-    for (const s of ui.slots) {
-      if (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) {
-        state.selected = state.selected === s.id ? null : s.id;
-        sfx.blip();
-        return;
-      }
+  // The inventory strip: pick an item up or put it away.
+  if (y >= STRIP.y) {
+    const slot = slotAt(state, x, y);
+    if (slot >= 0) {
+      const id = state.inv[slot];
+      state.selected = state.selected === id ? null : id;
+      blip(state.selected ? 760 : 520, 0.07, 0.1);
+    } else {
+      state.selected = null;
     }
     return;
   }
 
-  const h = pickHotspot(state, x, y);
-  if (h) {
-    orderWalkThenAct(state, ui, h);
+  // A hotspot: walk to its stand point, then act.
+  const hot = hotspotAt(state, x, y);
+  if (hot) {
+    state.wren.targetX = hot.standX;
+    state.wren.pendingAction = hot.action;
+    state.wren.walking = true;
+    state.wren.dir = hot.standX >= state.wren.x ? 1 : -1;
     return;
   }
 
-  // Plain ground: walk there.
-  const b = walkBounds(state.scene);
-  const tx = Math.max(b.minX, Math.min(b.maxX, x));
-  state.wren.tx = tx;
+  // Open ground: just walk there (and put the held item away).
+  const minX = state.scene === 'cliff' ? 60 : 120;
+  const maxX = state.scene === 'cliff' ? 1220 : 1160;
+  state.wren.targetX = Math.max(minX, Math.min(maxX, x));
+  state.wren.pendingAction = null;
   state.wren.walking = true;
+  state.wren.dir = state.wren.targetX >= state.wren.x ? 1 : -1;
   state.selected = null;
 }
 
-function orderWalkThenAct(state, ui, hotspot) {
-  state.wren.tx = hotspot.standX;
-  state.wren.walking = true;
-  state.pendingAct = hotspot;
-}
-
-export function arriveAt(state, ui, now) {
-  const h = state.pendingAct;
-  if (!h) return;
-  state.pendingAct = null;
-  const res = actOn(state, h);
-  if (res.talk) {
-    openDialogue(state);
-  } else if (res.say) {
-    showNote(ui, res.say, now);
-    if (state.flags.lampLit) burstSparks(state.particles, 640, 330, 22);
+// Called every frame: move Wren toward her target, and run the pending
+// action the moment she arrives.
+export function updateWalk(state, dt) {
+  const w = state.wren;
+  if (!w.walking || w.targetX === null) return;
+  const dx = w.targetX - w.x;
+  const step = WALK_SPEED * dt;
+  if (Math.abs(dx) <= Math.max(step, ARRIVE_EPS)) {
+    w.x = w.targetX;
+    w.walking = false;
+    w.targetX = null;
+    const action = w.pendingAction;
+    w.pendingAction = null;
+    if (action) {
+      state.moves += 1;
+      runAction(state, action);
+    }
+    return;
   }
-}
-
-export function openDialogue(state) {
-  state.dialogue = { lines: bramLines(state.flags), i: 0 };
-  sfx.talk();
-}
-
-export function advanceDialogue(state, ui) {
-  const d = state.dialogue;
-  if (!d) return;
-  if (d.i + 1 < d.lines.length) { d.i++; sfx.talk(); }
-  else { state.dialogue = null; }
+  w.x += Math.sign(dx) * step;
+  w.dir = dx > 0 ? 1 : -1;
 }

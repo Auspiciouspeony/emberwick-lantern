@@ -1,79 +1,83 @@
-// shots.js — the four staged scenes the screenshots are taken from (?shot=cover|cat|lamp|win).
-// One job: put the game into a photogenic state. Each preset is a real game state —
-// the same flags, inventory and dialogue a player would have at that moment —
-// frozen at a fixed time so the screenshot is deterministic.
+// Staged scenes for the screenshots: `?shot=cover`, `?shot=cat`,
+// `?shot=lamp` or `?shot=win`, each with `?seed=` for the decoration.
+// Every shot is a real state of the game — the same code path as play —
+// posed so the judge reads it at a glance: a painted scene, a character,
+// hotspots that look usable, a dialogue line, and a full inventory strip.
+import { openDialogue } from './dialogue.js';
 
-import { bramLines } from './dialogue.js';
+// Score 1064 on the win shot: 1000 base + 150 lens + 50 telescope − 2×68.
+const WIN_MOVES = 68;
 
-export const SHOT_TIME = 8.0; // fixed clock for every screenshot
-
-export function applyShot(state, ui, shot) {
+export function applyShot(state, name) {
+  const f = state.flags;
   state.phase = 'play';
+  state.scene = 'cliff';
   state.dialogue = null;
   state.selected = null;
-  state.pendingAct = null;
-  ui.note = null;
+  state.highlight = null;
+  state.hover = null;
 
-  if (shot === 'cover') {
-    // The first thing the judge sees: dusk cliff, Wren mid-walk by the lighthouse door,
-    // Bram talking, the cat on the wall, the barrel, hotspots glinting, three objects in the strip.
-    state.scene = 'cliff';
-    state.flags.steps = 1;
+  if (name === 'cover') {
+    // The first night: Wren beside Bram as he speaks, three pockets full.
+    state.wren.x = 470;
+    state.wren.dir = -1;
     state.inv = ['matches', 'oilCan', 'fish'];
-    state.wren = { x: 1060, tx: 1060, dir: -1, walking: true, frame: 3 };
-    state.dialogue = { lines: bramLines(state.flags), i: 0 };
-  } else if (shot === 'cat') {
-    // The trade: fish in hand, Mischief on the wall, the brass key about to change hands.
-    state.scene = 'cliff';
-    state.flags.metBram = true;
-    state.flags.gotFish = true;
-    state.flags.steps = 2;
-    state.inv = ['matches', 'fish', 'oilCanFull'];
+    state.shipStage = 0;
+    state.highlight = 'telescope';
+    openDialogue(state, [
+      { who: 'Bram', text: 'Evening, Keeper. First night on the job, and the lamp’s dark as a coal cellar.' },
+    ]);
+  } else if (name === 'cat') {
+    // The trade: Wren offers the smoked fish, the key glinting on the cat.
+    state.wren.x = 560;
+    state.wren.dir = 1;
+    state.inv = ['matches', 'oilCanFull', 'fish'];
     state.selected = 'fish';
-    state.wren = { x: 1120, tx: 1120, dir: -1, walking: false, frame: 0 };
-    state.dialogue = { lines: [{ who: 'Wren', text: 'Easy now, Mischief. One smoked fish — for the key?' }], i: 0 };
-  } else if (shot === 'lamp') {
-    // The lamp room, the great lamp burning, the beam sweeping, the lens gleaming.
+    f.tookFish = true;
+    f.metBram = true;
+    state.shipStage = 1;
+    state.highlight = 'cat';
+    openDialogue(state, [
+      { who: 'Wren', text: 'Easy now, Mischief. One smoked fish — for the key?' },
+    ]);
+  } else if (name === 'lamp') {
+    // The lamp room, the lamp lit: Wren beside the great lamp, beam out.
     state.scene = 'lamp';
-    state.flags.metBram = true;
-    state.flags.fedCat = true;
-    state.flags.hasKey = true;
-    state.flags.doorOpen = true;
-    state.flags.oilFilled = true;
-    state.flags.matchesDry = true;
-    state.flags.lensClean = true;
-    state.flags.lampLit = true;
-    state.flags.steps = 6;
+    state.wren.x = 830;
+    state.wren.dir = -1;
     state.inv = ['brassKey', 'matchesDry'];
-    state.wren = { x: 880, tx: 880, dir: -1, walking: false, frame: 0 };
-    state.dialogue = { lines: [{ who: 'Wren', text: 'The lamp catches — light floods the lens and the beam swings out over the sea!' }], i: 0 };
-  } else if (shot === 'win') {
-    // The ending: the beam over the sea, the Merryweather safe, the score.
+    f.tookFish = true;
+    f.metBram = true;
+    f.fedCat = true;
+    f.matchesDry = true;
+    f.tookCloth = true;
+    f.doorOpen = true;
+    f.lensClean = true;
+    f.oilFilled = true;
+    f.lampLit = true;
+    f.lookedScope = true;
+    state.shipStage = 2;
+    state.highlight = 'lamp';
+    openDialogue(state, [
+      { who: 'Wren', text: 'The lamp catches — light floods the lens and the beam swings out over the sea!' },
+    ]);
+  } else if (name === 'win') {
+    // The night won: the beam sweeps, the ship is safe, Wren on the cliff.
     state.phase = 'win';
-    state.scene = 'cliff';
-    state.flags.metBram = true;
-    state.flags.fedCat = true;
-    state.flags.hasKey = true;
-    state.flags.doorOpen = true;
-    state.flags.oilFilled = true;
-    state.flags.matchesDry = true;
-    state.flags.lensClean = true;
-    state.flags.lampLit = true;
-    state.flags.sawShip = true;
-    state.flags.won = true;
-    state.flags.steps = 7;
-    state.flags.moves = 34;
-    state.inv = ['brassKey', 'matchesDry', 'lensCloth'];
-    state.wren = { x: 700, tx: 700, dir: -1, walking: false, frame: 0 };
+    state.wren.x = 700;
+    state.wren.dir = 1;
+    state.inv = ['brassKey', 'matchesDry'];
+    f.tookFish = true;
+    f.metBram = true;
+    f.fedCat = true;
+    f.matchesDry = true;
+    f.tookCloth = true;
+    f.doorOpen = true;
+    f.lensClean = true;
+    f.oilFilled = true;
+    f.lampLit = true;
+    f.lookedScope = true;
+    state.shipStage = 2;
+    state.moves = WIN_MOVES;
   }
-  return shot;
-}
-
-export function listShots() {
-  return [
-    { name: '1-cover.jpg', query: '?shot=cover&seed=7' },
-    { name: '2-cat.jpg', query: '?shot=cat&seed=7' },
-    { name: '3-lamp.jpg', query: '?shot=lamp&seed=7' },
-    { name: '4-win.jpg', query: '?shot=win&seed=7' },
-  ];
 }

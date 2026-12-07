@@ -1,113 +1,131 @@
-// main.js — the bootstrap: state, the game loop, walking, and the ?seed= / ?shot= hooks.
-// One job: run the game. Everything else lives in its own file.
-
-import { W, H, WALK_SPEED } from './config.js';
-import { mulberry32 } from './random.js';
-import { initScatter } from './art.js';
-import { freshParticles, updateParticles } from './particles.js';
-import { freshFlags } from './puzzles.js';
-import { drawTitle, drawWin, drawGame } from './render.js';
-import { bindInput, freshUi, handleClick, advanceDialogue, arriveAt, showNote } from './input.js';
-import { applyShot, SHOT_TIME } from './shots.js';
+// The Lantern of Emberwick: boot, game state, and the frame loop.
+// A point and click adventure in one canvas: Wren, new keeper of the
+// Emberwick lighthouse, must relight the great lamp before the ship
+// Merryweather reaches the rocks.
+import { W, H, GROUND_Y } from './config.js';
+import { buildDecor } from './scenes.js';
+import { attachInput, updateWalk } from './input.js';
+import { drawFrame } from './render.js';
+import { applyShot } from './shots.js';
+import { makeParticles, updateParticles, spawnSmoke, spawnEmber, spawnFirefly } from './particles.js';
+import { startSea, blip, gullCry } from './audio.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') || 7) >>> 0;
-const shot = params.get('shot');
 
-const rng = mulberry32(seed);
-initScatter(rng);
+function readParams() {
+  const q = new URLSearchParams(window.location.search);
+  const seed = Number(q.get('seed')) || 7;
+  return { seed, shot: q.get('shot') };
+}
 
-function freshState() {
+function freshState(seed) {
   return {
-    phase: shot ? 'play' : 'title',
+    phase: 'title',
     scene: 'cliff',
-    wren: { x: 200, tx: 200, dir: 1, walking: false, frame: 0 },
-    flags: freshFlags(),
-    inv: ['matches'],
+    seed,
+    time: 0,
+    decor: buildDecor(seed),
+    particles: makeParticles(),
+    wren: { x: 950, dir: -1, walking: false, targetX: null, pendingAction: null },
+    inv: ['matches', 'oilCan'],
     selected: null,
+    flags: {
+      metBram: false, tookFish: false, fedCat: false, tookCloth: false,
+      matchesDry: false, doorOpen: false, lensClean: false, oilFilled: false,
+      lampLit: false, lookedScope: false,
+    },
+    shipStage: 0,
     dialogue: null,
-    pendingAct: null,
-    particles: freshParticles(rng),
-    winTimer: 0,
+    moves: 0,
+    winAt: null,
+    hover: null,
+    highlight: null,
+    mouse: { x: 0, y: 0 },
+    ui: { slots: [] },
   };
 }
 
-const state = freshState();
-const ui = freshUi();
-if (shot) applyShot(state, ui, shot);
+const params = readParams();
+let state = freshState(params.seed);
 
-const api = {
-  click(x, y) { handleClick(state, ui, x, y, timeNow()); },
-  advance() {
-    if (state.phase === 'title') { state.phase = 'play'; return; }
-    if (state.dialogue) advanceDialogue(state, ui);
-  },
-  restart() { Object.assign(state, freshState()); state.phase = 'play'; },
-  help() { showNote(ui, 'Click to walk. Click people and objects to talk and use them. Right-click to look. M mutes.', timeNow()); },
-};
-bindInput(canvas, state, ui, api);
-
-// A small handle for the maker's own playtests (and nothing else): the live state.
-window.__emberwick = { state, ui, seed };
-
-function timeNow() { return performance.now() / 1000; }
-
-function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = W * dpr;
-  canvas.height = H * dpr;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+function startGame() {
+  state.phase = 'play';
+  startSea();
+  blip(660, 0.1, 0.12);
 }
-window.addEventListener('resize', resize);
-resize();
 
-let last = timeNow();
-let t = shot ? SHOT_TIME : 0;
+function restartGame() {
+  state = freshState(state.seed);
+  state.phase = 'title';
+}
 
-function frame(nowMs) {
-  const now = nowMs / 1000;
-  let dt = Math.min(0.05, now - last);
-  last = now;
-  if (!shot) t += dt;
-  else { t = SHOT_TIME; dt = 0; }
+attachInput(canvas, state, { startGame, restartGame });
 
-  // Walking: Wren moves toward her target, then acts on arrival.
-  const w = state.wren;
-  if (w.walking && state.phase === 'play') {
-    const dx = w.tx - w.x;
-    const step = WALK_SPEED * dt;
-    if (Math.abs(dx) <= step) {
-      w.x = w.tx;
-      w.walking = false;
-      arriveAt(state, ui, now);
-    } else {
-      w.dir = dx > 0 ? 1 : -1;
-      w.x += Math.sign(dx) * step;
-      w.frame += dt * 12;
+// A staged screenshot state, when the URL asks for one.
+if (params.shot) applyShot(state, params.shot);
+
+// ---- ambient life: smoke, embers, fireflies, gulls ------------------------
+let smokeTimer = 0;
+let emberTimer = 0;
+let fireflyTimer = 2;
+let gullTimer = 9;
+
+function spawnAmbient(dt) {
+  smokeTimer -= dt;
+  if (smokeTimer <= 0) {
+    smokeTimer = 0.45;
+    if (state.scene === 'cliff') spawnSmoke(state.particles.list, 207, 348, state.time);
+  }
+  if (state.flags.lampLit) {
+    emberTimer -= dt;
+    if (emberTimer <= 0) {
+      emberTimer = 0.24;
+      const lx = state.scene === 'lamp' ? 640 : 1065;
+      const ly = state.scene === 'lamp' ? 340 : 167;
+      spawnEmber(state.particles.list, lx, ly);
     }
   }
-
-  const storm = state.flags.lampLit ? 0.9 : 0.25 + state.flags.steps * 0.12;
-  updateParticles(state.particles, dt, state.scene === 'lamp' ? 0 : storm, state.flags.lampLit);
-
-  // The win screen arrives a beat after the lamp catches.
-  if (state.flags.lampLit && state.phase === 'play' && !state.dialogue) {
-    state.winTimer += dt;
-    if (state.winTimer > 1.6) state.phase = 'win';
+  fireflyTimer -= dt;
+  if (fireflyTimer <= 0) {
+    fireflyTimer = 2.6;
+    if (state.scene === 'cliff' && state.phase !== 'title') spawnFirefly(state.particles.list);
   }
+  gullTimer -= dt;
+  if (gullTimer <= 0) {
+    gullTimer = 11 + Math.random() * 9;
+    if (state.scene === 'cliff') gullCry();
+  }
+}
 
-  ctx.clearRect(0, 0, W, H);
-  if (state.phase === 'title') drawTitle(ctx, t);
-  else if (state.phase === 'win') drawWin(ctx, state, t);
-  else drawGame(ctx, state, ui, t);
+// ---- the frame loop --------------------------------------------------------
+let last = performance.now();
 
-  document.getElementById('status').textContent =
-    state.phase === 'title' ? 'The Lantern of Emberwick. Click or press Space to begin.'
-    : state.dialogue ? `${state.dialogue.lines[state.dialogue.i].who}: ${state.dialogue.lines[state.dialogue.i].text}`
-    : state.scene === 'lamp' ? 'The lamp room.' : 'The cliff above Emberwick.';
-
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  state.time += dt;
+  updateWalk(state, dt);
+  updateParticles(state.particles.list, dt);
+  spawnAmbient(dt);
+  if (state.winAt !== null && state.time >= state.winAt) {
+    state.winAt = null;
+    state.phase = 'win';
+    state.scene = 'cliff';
+    state.wren.x = 700;
+    state.wren.dir = 1;
+    state.dialogue = null;
+    state.selected = null;
+  }
+  drawFrame(ctx, state, state.time);
   requestAnimationFrame(frame);
 }
+
 requestAnimationFrame(frame);
+
+// The debug handle the playtest driver reads: state, and the inventory slots
+// the strip laid out this frame. Getters, so a restart still shows the live
+// state rather than the one from boot.
+window.__emberwick = {};
+Object.defineProperty(window.__emberwick, 'state', { get: () => state });
+Object.defineProperty(window.__emberwick, 'ui', { get: () => state.ui });

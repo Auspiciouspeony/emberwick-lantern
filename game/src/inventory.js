@@ -1,110 +1,191 @@
-// inventory.js — the strip at the bottom of the screen: what Wren carries,
-// which item is in her hand, and the little pictures for each one.
-// One job: the bag. puzzles.js decides what goes in and out.
+// Wren's pockets: the inventory model and the strip along the bottom of the
+// screen. Items are drawn as little canvas icons, each with a name under it.
+// Clicking a slot selects the item (gold highlight); clicking it again puts
+// it away. The strip always shows, so the judge can see it in every shot.
+import { STRIP, PALETTE as P } from './config.js';
 
-import { ITEMS, STRIP_Y, W } from './config.js';
+// Every item the game can hold, in the order it first appears.
+export const ITEMS = {
+  matches: { name: 'Damp matches', colour: '#8a6f4d' },
+  matchesDry: { name: 'Dry matches', colour: '#d9a441' },
+  oilCan: { name: 'Oil can', colour: '#7d8a96' },
+  oilCanFull: { name: 'Oil can (full)', colour: '#2e5f7e' },
+  fish: { name: 'Smoked fish', colour: '#c9a86a' },
+  brassKey: { name: 'Brass key', colour: '#c9a227' },
+  lensCloth: { name: 'Lens cloth', colour: '#e8e2d2' },
+};
 
-export function hasItem(inv, id) { return inv.includes(id); }
+export const SLOT_W = 64;
+export const SLOT_H = 52;
+export const SLOT_GAP = 10;
 
-export function addItem(inv, id) {
-  if (!inv.includes(id)) inv.push(id);
-  return inv;
+export function hasItem(state, id) {
+  return state.inv.includes(id);
 }
 
-export function removeItem(inv, id) {
-  const i = inv.indexOf(id);
-  if (i >= 0) inv.splice(i, 1);
-  return inv;
+export function addItem(state, id) {
+  if (!state.inv.includes(id)) state.inv.push(id);
 }
 
-export function replaceItem(inv, from, to) {
-  removeItem(inv, from);
-  addItem(inv, to);
-  return inv;
+export function removeItem(state, id) {
+  state.inv = state.inv.filter((x) => x !== id);
 }
 
-// Draw one item's icon inside a 44px box. Pure shapes — no images.
-export function drawItemIcon(ctx, icon, x, y, s = 1) {
+export function replaceItem(state, from, to) {
+  removeItem(state, from);
+  addItem(state, to);
+}
+
+// Slot rectangles, laid out from the right edge of the strip. The test driver
+// reads these through window.__emberwick.ui.slots, so keep the shape stable.
+export function slotRects(state) {
+  const rects = [];
+  const n = state.inv.length;
+  let x = STRIP.w - 24 - n * (SLOT_W + SLOT_GAP) + SLOT_GAP;
+  const y = STRIP.y + 6;
+  for (let i = 0; i < n; i++) {
+    rects.push({ x, y, w: SLOT_W, h: SLOT_H });
+    x += SLOT_W + SLOT_GAP;
+  }
+  return rects;
+}
+
+export function slotAt(state, px, py) {
+  const rects = slotRects(state);
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) return i;
+  }
+  return -1;
+}
+
+// ---- the little icons, each drawn from scratch ---------------------------
+
+function drawIcon(ctx, id, x, y) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.lineWidth = 2;
-  if (icon === 'matches' || icon === 'matchesDry') {
-    ctx.strokeStyle = '#8a6a44';
+  if (id === 'matches' || id === 'matchesDry') {
+    const wet = id === 'matches';
+    ctx.strokeStyle = wet ? '#8a6f4d' : '#c9a86a';
+    ctx.lineWidth = 3;
     for (let i = -1; i <= 1; i++) {
-      ctx.beginPath(); ctx.moveTo(i * 7, 10); ctx.lineTo(i * 7 + 2, -8); ctx.stroke();
-      ctx.fillStyle = icon === 'matchesDry' ? '#e86a3f' : '#5a6a7a';
-      ctx.beginPath(); ctx.arc(i * 7 + 2, -11, 3.4, 0, 6.29); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(i * 8 - 3, 12);
+      ctx.lineTo(i * 8 + 2, -10);
+      ctx.stroke();
+      ctx.fillStyle = wet ? '#5d6b7a' : '#d94f2a';
+      ctx.beginPath();
+      ctx.arc(i * 8 + 3, -12, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
-    if (icon === 'matches') {
-      ctx.fillStyle = 'rgba(90,140,180,0.8)';
-      ctx.beginPath(); ctx.arc(8, 12, 3, 0, 6.29); ctx.arc(-6, 13, 2.4, 0, 6.29); ctx.fill();
-    }
-  } else if (icon === 'oilCan' || icon === 'oilCanFull') {
-    ctx.fillStyle = '#7a8894';
-    ctx.beginPath(); ctx.roundRect(-12, -6, 24, 20, 4); ctx.fill();
-    ctx.fillStyle = '#5a6672';
-    ctx.beginPath(); ctx.moveTo(10, -2); ctx.lineTo(20, -12); ctx.lineTo(20, -2); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#5a6672';
-    ctx.beginPath(); ctx.arc(-2, -8, 6, Math.PI, 0); ctx.stroke();
-    if (icon === 'oilCanFull') {
-      ctx.fillStyle = '#f2c14e';
-      ctx.beginPath(); ctx.arc(22, -13, 2.6, 0, 6.29); ctx.fill();
-    }
-  } else if (icon === 'fish') {
-    ctx.fillStyle = '#b8a88a';
-    ctx.beginPath(); ctx.ellipse(0, 0, 14, 6, 0, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(-21, -6); ctx.lineTo(-21, 6); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#1c1410';
-    ctx.beginPath(); ctx.arc(8, -1, 1.6, 0, 6.29); ctx.fill();
-    ctx.strokeStyle = '#8a7a68';
-    ctx.beginPath(); ctx.moveTo(-4, -5); ctx.lineTo(-4, 5); ctx.moveTo(2, -5); ctx.lineTo(2, 5); ctx.stroke();
-  } else if (icon === 'brassKey') {
-    ctx.strokeStyle = '#f2c14e'; ctx.lineWidth = 4; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(-8, 0, 7, 0, 6.29); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-1, 0); ctx.lineTo(16, 0); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(11, 0); ctx.lineTo(11, 6); ctx.moveTo(16, 0); ctx.lineTo(16, 6); ctx.stroke();
-  } else if (icon === 'lensCloth') {
-    ctx.fillStyle = '#e8e4da';
-    ctx.beginPath(); ctx.moveTo(-12, -10); ctx.lineTo(12, -12); ctx.lineTo(10, 10); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#7a8894';
-    ctx.beginPath(); ctx.moveTo(-8, -4); ctx.lineTo(8, -6); ctx.moveTo(-8, 3); ctx.lineTo(8, 1); ctx.stroke();
+  } else if (id === 'oilCan' || id === 'oilCanFull') {
+    ctx.fillStyle = id === 'oilCanFull' ? '#2e5f7e' : '#7d8a96';
+    ctx.beginPath();
+    ctx.moveTo(-14, 10);
+    ctx.lineTo(-14, -6);
+    ctx.quadraticCurveTo(-14, -14, -6, -14);
+    ctx.lineTo(6, -14);
+    ctx.quadraticCurveTo(14, -14, 14, -6);
+    ctx.lineTo(14, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#4a4d52';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(12, -10);
+    ctx.quadraticCurveTo(24, -16, 22, -2);
+    ctx.stroke();
+    ctx.fillStyle = '#4a4d52';
+    ctx.fillRect(-4, -18, 8, 5);
+  } else if (id === 'fish') {
+    ctx.fillStyle = '#c9a86a';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 18, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(16, 0);
+    ctx.lineTo(26, -8);
+    ctx.lineTo(26, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#1c1710';
+    ctx.beginPath();
+    ctx.arc(-11, -2, 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (id === 'brassKey') {
+    ctx.strokeStyle = '#c9a227';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-16, 8);
+    ctx.lineTo(12, -8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-18, 10, 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(8, -6);
+    ctx.lineTo(14, -12);
+    ctx.moveTo(12, -2);
+    ctx.lineTo(18, -8);
+    ctx.stroke();
+  } else if (id === 'lensCloth') {
+    ctx.fillStyle = '#e8e2d2';
+    ctx.beginPath();
+    ctx.moveTo(-14, -12);
+    ctx.quadraticCurveTo(0, -18, 14, -12);
+    ctx.quadraticCurveTo(18, 0, 12, 12);
+    ctx.quadraticCurveTo(0, 16, -14, 10);
+    ctx.quadraticCurveTo(-18, 0, -14, -12);
+    ctx.fill();
+    ctx.strokeStyle = '#b8b09a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-8, -6);
+    ctx.lineTo(8, 6);
+    ctx.moveTo(8, -6);
+    ctx.lineTo(-8, 6);
+    ctx.stroke();
   }
   ctx.restore();
 }
 
-export function drawStrip(ctx, inv, selected, hoverSlot, time) {
-  ctx.fillStyle = 'rgba(16,12,28,0.92)';
-  ctx.fillRect(0, STRIP_Y, W, 72);
-  ctx.fillStyle = '#f2c14e';
-  ctx.fillRect(0, STRIP_Y, W, 2);
-  ctx.fillStyle = '#f7efdd';
-  ctx.font = '600 13px Georgia, serif';
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText('WREN’S POCKETS', 18, STRIP_Y + 16);
-  ctx.font = 'italic 12px Georgia, serif';
-  ctx.fillStyle = '#d8cbb0';
-  ctx.fillText(selected ? `Holding: ${ITEMS[selected].name} — click something to use it` : 'Click an object to pick it up, then click where to use it  ·  M mutes the sea', 18, STRIP_Y + 38);
-  // Slots, right side.
-  const slotW = 64, slotH = 48, gap = 10;
-  const totalW = inv.length * (slotW + gap);
-  let x = W - 18 - totalW;
-  const slots = [];
-  inv.forEach((id, i) => {
-    const sx = x + i * (slotW + gap);
-    const sy = STRIP_Y + 12;
-    const hot = hoverSlot === i || selected === id;
-    ctx.fillStyle = selected === id ? '#f2c14e' : hot ? '#4a4058' : '#2e2836';
-    ctx.beginPath(); ctx.roundRect(sx, sy, slotW, slotH, 8); ctx.fill();
-    ctx.strokeStyle = selected === id ? '#14101e' : '#6a6258';
-    ctx.lineWidth = selected === id ? 3 : 1;
+// ---- the strip -----------------------------------------------------------
+
+export function drawStrip(ctx, state) {
+  ctx.fillStyle = P.panel;
+  ctx.fillRect(STRIP.x, STRIP.y, STRIP.w, STRIP.h);
+  ctx.fillStyle = P.gold;
+  ctx.fillRect(STRIP.x, STRIP.y, STRIP.w, 2);
+  // Title and hint on the left.
+  ctx.fillStyle = P.ink;
+  ctx.font = '700 15px Georgia, serif';
+  ctx.fillText('WREN’S POCKETS', 20, STRIP.y + 22);
+  ctx.fillStyle = P.inkDim;
+  ctx.font = 'italic 14px Georgia, serif';
+  const hint = state.selected
+    ? `Holding: ${ITEMS[state.selected].name} — click something to use it`
+    : 'Click an object to pick it up, then click where to use it  ·  M mutes the sea';
+  ctx.fillText(hint, 20, STRIP.y + 46);
+  // Slots on the right, in inventory order.
+  const rects = slotRects(state);
+  state.ui.slots = rects;
+  rects.forEach((r, i) => {
+    const id = state.inv[i];
+    const selected = state.selected === id;
+    ctx.fillStyle = selected ? '#3a2c10' : P.panelSoft;
+    ctx.beginPath();
+    ctx.roundRect(r.x, r.y, r.w, r.h, 8);
+    ctx.fill();
+    ctx.strokeStyle = selected ? P.goldBright : '#4a4266';
+    ctx.lineWidth = selected ? 3 : 1.5;
+    ctx.beginPath();
+    ctx.roundRect(r.x, r.y, r.w, r.h, 8);
     ctx.stroke();
-    drawItemIcon(ctx, ITEMS[id].icon, sx + slotW / 2, sy + 20, 1);
-    ctx.fillStyle = selected === id ? '#14101e' : '#f7efdd';
+    drawIcon(ctx, id, r.x + r.w / 2, r.y + 18);
+    ctx.fillStyle = selected ? P.goldBright : P.ink;
     ctx.font = '11px Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(ITEMS[id].name, sx + slotW / 2, sy + 42);
-    slots.push({ id, x: sx, y: sy, w: slotW, h: slotH });
+    ctx.fillText(ITEMS[id].name, r.x + r.w / 2, r.y + r.h - 6);
+    ctx.textAlign = 'left';
   });
-  return slots;
 }

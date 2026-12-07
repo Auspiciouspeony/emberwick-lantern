@@ -1,78 +1,80 @@
-// particles.js — the moving air of the game: gulls, sparks, rain, the lamp beam.
-// One job: small moving things. The scenes paint the big ones.
-
+// Drifting motes that make the painted scenes feel alive: chimney smoke,
+// lamp embers, fireflies over the grass, glints on the sea. Every particle
+// is a plain object; the list is capped so the frame stays cheap.
 import { W } from './config.js';
 
-export function freshParticles(rng) {
-  return {
-    gulls: Array.from({ length: 5 }, (_, i) => ({
-      x: rng() * W, y: 90 + rng() * 140, speed: 22 + rng() * 26, phase: rng() * 6.28, i,
-    })),
-    sparks: [],
-    rain: [],
-    beamT: 0,
-  };
+const MAX_PARTICLES = 220;
+
+export function makeParticles() {
+  return { list: [] };
 }
 
-export function updateParticles(p, dt, storm, lampLit) {
-  for (const g of p.gulls) {
-    g.x += g.speed * dt;
-    if (g.x > W + 60) { g.x = -60; g.y = 80 + Math.random() * 160; }
-  }
-  for (const s of p.sparks) {
-    s.life -= dt;
-    s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 30 * dt;
-  }
-  p.sparks = p.sparks.filter((s) => s.life > 0);
-  // Rain thickens as the storm builds; the lamp room stays dry.
-  const want = Math.floor(storm * 60);
-  while (p.rain.length < want) p.rain.push({ x: Math.random() * W, y: Math.random() * -80, v: 420 + Math.random() * 160 });
-  while (p.rain.length > want) p.rain.pop();
-  for (const r of p.rain) {
-    r.y += r.v * dt; r.x -= 60 * dt;
-    if (r.y > 660) { r.y = -20; r.x = Math.random() * (W + 100); }
-  }
-  if (lampLit) p.beamT += dt;
+function add(list, p) {
+  if (list.length >= MAX_PARTICLES) list.shift();
+  list.push(p);
 }
 
-export function burstSparks(p, x, y, n = 14, color = '#ffd98c') {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * 6.283;
-    const sp = 40 + Math.random() * 90;
-    p.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: 0.5 + Math.random() * 0.6, color });
-  }
+// A smoke puff rising from the cottage chimney, drifting with the wind.
+export function spawnSmoke(list, x, y, t) {
+  add(list, {
+    kind: 'smoke', x: x + Math.sin(t * 0.7) * 3, y, vx: 14 + Math.random() * 8,
+    vy: -16 - Math.random() * 6, r: 5 + Math.random() * 4, life: 0, max: 3.4,
+  });
 }
 
-export function drawGulls(ctx, p, t) {
-  ctx.strokeStyle = 'rgba(20,16,30,0.85)';
-  ctx.lineWidth = 2.5;
-  for (const g of p.gulls) {
-    const flap = Math.sin(t * 6 + g.phase) * 6;
-    const y = g.y + Math.sin(t * 0.8 + g.phase) * 8;
-    ctx.beginPath();
-    ctx.moveTo(g.x - 10, y + flap);
-    ctx.quadraticCurveTo(g.x, y - 4, g.x, y);
-    ctx.quadraticCurveTo(g.x, y - 4, g.x + 10, y + flap);
-    ctx.stroke();
+// A warm ember rising from the lit lamp, and a firefly over the grass.
+export function spawnEmber(list, x, y) {
+  add(list, {
+    kind: 'ember', x: x + (Math.random() - 0.5) * 30, y: y + (Math.random() - 0.5) * 10,
+    vx: (Math.random() - 0.5) * 12, vy: -22 - Math.random() * 18,
+    r: 1.5 + Math.random() * 1.5, life: 0, max: 1.6,
+  });
+}
+
+export function spawnFirefly(list) {
+  add(list, {
+    kind: 'firefly', x: 60 + Math.random() * (W - 120), y: 430 + Math.random() * 100,
+    vx: (Math.random() - 0.5) * 10, vy: (Math.random() - 0.5) * 8,
+    r: 1.6 + Math.random(), life: 0, max: 5 + Math.random() * 4,
+  });
+}
+
+export function updateParticles(list, dt) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const p = list[i];
+    p.life += dt;
+    if (p.life >= p.max) { list.splice(i, 1); continue; }
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.kind === 'smoke') p.r += dt * 3.2;
+    if (p.kind === 'firefly') {
+      p.x += Math.sin((p.life + p.y) * 1.7) * 0.35;
+    }
   }
 }
 
-export function drawSparks(ctx, p) {
-  for (const s of p.sparks) {
-    ctx.globalAlpha = Math.max(0, s.life * 1.4);
-    ctx.fillStyle = s.color;
-    ctx.fillRect(s.x - 2, s.y - 2, 4, 4);
+export function drawParticles(ctx, list) {
+  for (const p of list) {
+    const k = 1 - p.life / p.max;
+    if (p.kind === 'smoke') {
+      ctx.globalAlpha = 0.22 * k;
+      ctx.fillStyle = '#cfc8d8';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'ember') {
+      ctx.globalAlpha = 0.9 * k;
+      ctx.fillStyle = '#ffb347';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.globalAlpha = (0.35 + 0.45 * Math.abs(Math.sin(p.life * 2.4))) * k;
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.globalAlpha = 1;
-}
-
-export function drawRain(ctx, p) {
-  ctx.strokeStyle = 'rgba(180,200,230,0.35)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (const r of p.rain) {
-    ctx.moveTo(r.x, r.y);
-    ctx.lineTo(r.x - 6, r.y + 16);
-  }
-  ctx.stroke();
 }

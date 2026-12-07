@@ -1,214 +1,213 @@
-// puzzles.js — the story's machinery: flags, what each click does, and the win.
-// One job: rules. Rendering and dialogue text live elsewhere.
-//
-// The chain, in story order (no combining everything with everything):
-//   1. Talk to Bram -> he tells you the lamp needs oil, dry matches, and the brass key.
-//   2. Take the smoked fish from his pail (he offers it) -> give it to Mischief -> the key.
-//   3. Fill the oil can at the barrel.
-//   4. Dry the damp matches at the cottage lantern.
-//   5. Unlock the lighthouse door with the key -> lamp room.
-//   6. (Optional) Wipe the sooty lens with the cloth from the cottage door.
-//   7. Pour oil into the lamp, strike a dry match -> the light is lit. Win.
+// The puzzle chain: what happens when Wren reaches a hotspot. Every puzzle
+// is solved from the story, not by combining everything with everything:
+// Bram tells you what the lamp needs, the cat trades for fish, the barrel
+// gives oil, the cottage lantern dries the matches, and the key opens the
+// lighthouse. Each action is one function keyed by the hotspot's action name.
+import {
+  openDialogue, bramLines, catLines, telescopeLines, wrenAside,
+} from './dialogue.js';
+import { hasItem, addItem, removeItem, replaceItem } from './inventory.js';
+import { blip, chime } from './audio.js';
 
-import { NOTES } from './dialogue.js';
-import { addItem, hasItem, removeItem, replaceItem } from './inventory.js';
-import { sfx } from './audio.js';
-
-export function freshFlags() {
-  return {
-    metBram: false,
-    gotFish: false,
-    fedCat: false,
-    hasKey: false,
-    doorOpen: false,
-    oilCanTaken: false,
-    oilFilled: false,
-    matchesDry: false,
-    lensClean: false,
-    sawShip: false,
-    lampLit: false,
-    won: false,
-    steps: 0,          // puzzle steps solved: drives the ship's approach
-    moves: 0,          // clicks that did something: drives the score
-  };
-}
-
-export function shipStage(flags) {
-  if (flags.steps >= 5) return 2;
-  if (flags.steps >= 2) return 1;
-  return 0;
-}
-
-// Act on a hotspot. Returns { say } — a narrator line to show — or { talk: 'bram' }.
-export function actOn(state, hotspot) {
-  const f = state.flags;
-  const inv = state.inv;
-  const sel = state.selected;
-  f.moves++;
-  const say = (text) => ({ say: text });
-
-  // Using a held item on a hotspot.
-  if (sel) {
-    const used = useItemOn(state, sel, hotspot.id);
-    if (used) return used;
-    return say(NOTES.wrongItem);
+// Advance the ship one stage closer, at most to the final stage.
+function advanceShip(state) {
+  if (state.shipStage < 2) {
+    state.shipStage += 1;
+    return true;
   }
+  return false;
+}
 
-  switch (hotspot.id) {
-    case 'bram': {
-      f.metBram = true;
-      sfx.talk();
-      return { talk: 'bram' };
+export const ACTIONS = {
+  // Talk to Bram: he remembers what Wren has done, and his lines change.
+  bram(state) {
+    openDialogue(state, bramLines(state), () => {
+      state.flags.metBram = true;
+    });
+  },
+
+  // Take a smoked fish from the pail by Bram's bench.
+  pail(state) {
+    if (state.flags.tookFish) {
+      openDialogue(state, wrenAside('The pail is empty now — just salt and fish scales.'));
+      return;
     }
-    case 'pail':
-      return takeFish(state);
-    case 'cat': {
-      if (f.fedCat) return say('Mischief is washing her paws, very pleased with herself. The key is already mine.');
-      if (hasItem(inv, 'fish')) {
-        removeItem(inv, 'fish');
-        f.fedCat = true; f.hasKey = true; f.steps++;
-        addItem(inv, 'brassKey');
-        sfx.meow(); sfx.pickup();
-        return say(NOTES.catFed);
+    state.flags.tookFish = true;
+    addItem(state, 'fish');
+    blip(720, 0.12, 0.14);
+    openDialogue(state, wrenAside('A smoked fish, still warm from the smokery. Mischief will want this.'));
+  },
+
+  // The cat: pet her for a look, or trade the fish for the brass key.
+  cat(state) {
+    if (state.flags.fedCat) {
+      openDialogue(state, catLines(state));
+      return;
+    }
+    if (state.selected === 'fish') {
+      state.flags.fedCat = true;
+      removeItem(state, 'fish');
+      state.selected = null;
+      addItem(state, 'brassKey');
+      chime([523, 659]);
+      advanceShip(state);
+      openDialogue(state, [
+        { who: 'Wren', text: 'Easy now, Mischief. One smoked fish — for the key?' },
+        { who: 'Wren', text: 'She takes it in one gulp… and drops the brass key at my feet. A fair trade.' },
+      ]);
+      return;
+    }
+    if (state.selected) {
+      openDialogue(state, wrenAside('Mischief sniffs my offering and turns away. She only wants fish.'));
+      return;
+    }
+    openDialogue(state, catLines(state));
+  },
+
+  // The oil barrel: first take the empty can, then fill it.
+  barrel(state) {
+    if (!hasItem(state, 'oilCan') && !hasItem(state, 'oilCanFull')) {
+      addItem(state, 'oilCan');
+      blip(520, 0.12, 0.14);
+      openDialogue(state, wrenAside('An oil can, hung on the barrel. The lamp will need this full.'));
+      return;
+    }
+    if (hasItem(state, 'oilCan')) {
+      replaceItem(state, 'oilCan', 'oilCanFull');
+      chime([440, 587]);
+      openDialogue(state, wrenAside('The can glugs full of lamp oil. Heavy now — and ready.'));
+      return;
+    }
+    openDialogue(state, wrenAside('The barrel is nearly dry, but my can is already full.'));
+  },
+
+  // The cottage door: take the lens cloth from its peg, or dry wet matches
+  // at the lantern that hangs beside the door.
+  cottage(state) {
+    if (state.selected === 'matches') {
+      state.flags.matchesDry = true;
+      replaceItem(state, 'matches', 'matchesDry');
+      state.selected = null;
+      chime([587, 784]);
+      openDialogue(state, [
+        { who: 'Wren', text: 'I hold the damp matches by the cottage lantern until they steam dry.' },
+        { who: 'Wren', text: 'Dry matches. One strike, and the lamp will catch.' },
+      ]);
+      return;
+    }
+    if (!state.flags.tookCloth) {
+      state.flags.tookCloth = true;
+      addItem(state, 'lensCloth');
+      blip(660, 0.12, 0.14);
+      openDialogue(state, wrenAside('A clean lens cloth, hung by the door for just this job.'));
+      return;
+    }
+    openDialogue(state, wrenAside('The cottage is warm and lamplit. Bram’s kettle sings inside.'));
+  },
+
+  // The telescope: watch the Merryweather close in, stage by stage.
+  telescope(state) {
+    openDialogue(state, telescopeLines(state), () => {
+      state.flags.lookedScope = true;
+      advanceShip(state);
+    });
+  },
+
+  // The lighthouse door: locked until the brass key is used on it.
+  lighthouseDoor(state) {
+    if (!state.flags.doorOpen) {
+      if (state.selected === 'brassKey') {
+        state.flags.doorOpen = true;
+        state.selected = null;
+        chime([392, 523, 659]);
+        advanceShip(state);
+        openDialogue(state, [
+          { who: 'Wren', text: 'The brass key turns with a clunk that echoes up the tower.' },
+          { who: 'Wren', text: 'The door swings open. Up the stairs — the lamp room waits.' },
+        ]);
+        return;
       }
-      return say(NOTES.catHungry);
+      openDialogue(state, wrenAside('Locked. The brass key opens it — and Mischief the cat keeps the key.'));
+      return;
     }
-    case 'barrel': {
-      if (!f.oilCanTaken) {
-        f.oilCanTaken = true;
-        addItem(inv, 'oilCan');
-        sfx.pickup();
-        return say(NOTES.gotOilCan);
+    // The door stands open: walk in.
+    state.scene = 'lamp';
+    state.wren.x = 900;
+    state.wren.dir = -1;
+    state.hover = null;
+    blip(440, 0.15, 0.12);
+  },
+
+  // The great lamp: clean it, fill it, light it — in that order, each with
+  // the right thing in hand.
+  lamp(state) {
+    const f = state.flags;
+    if (f.lampLit) {
+      openDialogue(state, wrenAside('The lamp burns bright and steady. The beam is already sweeping the bay.'));
+      return;
+    }
+    if (!f.lensClean) {
+      if (state.selected === 'lensCloth') {
+        f.lensClean = true;
+        removeItem(state, 'lensCloth');
+        state.selected = null;
+        chime([659, 784]);
+        openDialogue(state, wrenAside('I wipe the soot from the lens until the glass shines like still water.'));
+        return;
       }
-      if (hasItem(inv, 'oilCan')) {
-        replaceItem(inv, 'oilCan', 'oilCanFull');
-        f.steps++;
-        sfx.pour();
-        return say(NOTES.oilFilled);
+      openDialogue(state, wrenAside('The lens is sooty grey. It needs a wipe with the lens cloth first.'));
+      return;
+    }
+    if (!f.oilFilled) {
+      if (state.selected === 'oilCanFull') {
+        f.oilFilled = true;
+        removeItem(state, 'oilCanFull');
+        state.selected = null;
+        chime([440, 587]);
+        openDialogue(state, wrenAside('I pour the oil in, slow and steady. The reservoir is full.'));
+        return;
       }
-      return say('The barrel sloshes — half full of good lamp oil.');
+      openDialogue(state, wrenAside('The reservoir is dry. It needs the full oil can.'));
+      return;
     }
-    case 'door': {
-      if (f.doorOpen) { state.scene = 'lamp'; state.wren.x = 1080; state.wren.tx = 1080; return say('Up the winding stair, to the lamp room.'); }
-      if (f.hasKey) {
-        f.doorOpen = true; f.steps++;
-        sfx.unlock();
-        return say('The brass key turns — the lighthouse door swings open.');
-      }
-      return say(NOTES.doorLocked);
+    if (state.selected === 'matchesDry') {
+      f.lampLit = true;
+      removeItem(state, 'matchesDry');
+      state.selected = null;
+      chime([523, 659, 784, 1047]);
+      openDialogue(state, [
+        { who: 'Wren', text: 'The lamp catches — light floods the lens and the beam swings out over the sea!' },
+      ], () => {
+        state.winAt = state.time + 1.6;
+      });
+      return;
     }
-    case 'cottage': {
-      if (!hasItem(inv, 'lensCloth')) {
-        addItem(inv, 'lensCloth');
-        sfx.pickup();
-        return say(NOTES.gotCloth);
-      }
-      return say('The cottage is warm and smells of peat smoke. The lantern by the door burns steady.');
-    }
-    case 'telescope': {
-      f.sawShip = true;
-      const stage = shipStage(f);
-      sfx.blip();
-      return say([NOTES.shipFar, NOTES.shipNear, NOTES.shipClose][stage]);
-    }
-    case 'woodpile':
-      return say(hotspot.look);
-    case 'sea':
-      return say(hotspot.look);
-    case 'lamp': {
-      if (f.lampLit) return say(NOTES.lampLitAlready);
-      if (!f.oilFilled) return say(NOTES.lampNeedsOil);
-      if (!f.matchesDry) return say(NOTES.matchesDamp);
-      return say('The lamp is oiled and ready — but it needs a flame. Strike a dry match on it.');
-    }
-    case 'window':
-      return say(hotspot.look);
-    case 'stairs':
-      state.scene = 'cliff'; state.wren.x = 980; state.wren.tx = 980;
-      return say('Back down to the cliff path. The wind is picking up.');
-    default:
-      return say(hotspot.look || 'Nothing to do here.');
-  }
-}
+    openDialogue(state, wrenAside('Oil in, lens clean. All it needs now is a dry match.'));
+  },
 
-function useItemOn(state, item, hotspotId) {
-  const f = state.flags;
-  const inv = state.inv;
-  const say = (text) => ({ say: text });
+  // The porthole: a look at the night sea from inside the tower.
+  porthole(state) {
+    openDialogue(state, wrenAside(
+      state.flags.lampLit
+        ? 'Through the porthole: the beam sweeps the waves, and the Merryweather turns toward the light.'
+        : 'Through the porthole: the sea is black glass, and somewhere out there the Merryweather gropes for the shore.',
+    ));
+  },
 
-  if (hotspotId === 'cat' && item === 'fish') {
-    removeItem(inv, 'fish');
-    f.fedCat = true; f.hasKey = true; f.steps++;
-    addItem(inv, 'brassKey');
-    sfx.meow(); sfx.pickup();
-    return say(NOTES.catFed);
-  }
-  if (hotspotId === 'door' && item === 'brassKey') {
-    if (f.doorOpen) { state.scene = 'lamp'; state.wren.x = 1080; state.wren.tx = 1080; return say('Up the winding stair, to the lamp room.'); }
-    f.doorOpen = true; f.steps++;
-    sfx.unlock();
-    return say('The brass key turns — the lighthouse door swings open.');
-  }
-  if (hotspotId === 'barrel' && item === 'oilCan') {
-    replaceItem(inv, 'oilCan', 'oilCanFull');
-    f.steps++;
-    sfx.pour();
-    return say(NOTES.oilFilled);
-  }
-  if (hotspotId === 'cottage' && item === 'matches') {
-    replaceItem(inv, 'matches', 'matchesDry');
-    f.matchesDry = true; f.steps++;
-    sfx.strike();
-    return say(NOTES.matchesDried);
-  }
-  if (hotspotId === 'lamp' && item === 'oilCanFull') {
-    if (f.oilFilled) return say('The reservoir is already full of oil.');
-    removeItem(inv, 'oilCanFull');
-    f.oilFilled = true; f.steps++;
-    sfx.pour();
-    return say('Oil glugs into the reservoir. The gauge rises — the lamp is ready for a flame.');
-  }
-  if (hotspotId === 'lamp' && item === 'matchesDry') {
-    if (!f.oilFilled) return say(NOTES.lampNeedsOil);
-    f.lampLit = true; f.won = true; f.steps++;
-    sfx.strike(); sfx.lampOn();
-    return say(NOTES.lampWin);
-  }
-  if (hotspotId === 'lamp' && item === 'matches') {
-    return say(NOTES.matchesDamp);
-  }
-  if (hotspotId === 'lamp' && item === 'lensCloth') {
-    if (f.lensClean) return say('The lens already gleams.');
-    f.lensClean = true; f.steps++;
-    sfx.blip();
-    return say(NOTES.lensClean);
-  }
-  return null; // not a valid combination — caller says "that won't work here"
-}
+  // The stairs back down to the cliff.
+  stairs(state) {
+    state.scene = 'cliff';
+    state.wren.x = 1010;
+    state.wren.dir = -1;
+    state.hover = null;
+    blip(440, 0.15, 0.12);
+  },
+};
 
-// Bram's pail: the fish is offered in dialogue, but taking it is a click too.
-export function takeFish(state) {
-  const f = state.flags;
-  if (!f.metBram) return { say: 'Bram’s pail. I should talk to him first — it’s his supper, after all.' };
-  if (f.gotFish || f.fedCat) return { say: 'The pail is empty now. Mischief saw to that.' };
-  f.gotFish = true;
-  addItem(state.inv, 'fish');
-  sfx.pickup();
-  return { say: NOTES.gotFish };
-}
-
-export function score(state) {
-  const f = state.flags;
-  let s = 1000;
-  s -= f.moves * 4;
-  if (f.lensClean) s += 150;
-  if (f.sawShip) s += 50;
-  return Math.max(100, s);
-}
-
-export function rankFor(s) {
-  if (s >= 1150) return 'Keeper First Class';
-  if (s >= 1000) return 'True Keeper of Emberwick';
-  if (s >= 800) return 'Keeper, by the skin of your teeth';
-  return 'Keeper — the light is lit, and that is what matters';
+// Run an action by name; returns true when a known action ran.
+export function runAction(state, actionName) {
+  const fn = ACTIONS[actionName];
+  if (!fn) return false;
+  fn(state);
+  return true;
 }
